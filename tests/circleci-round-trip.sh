@@ -146,6 +146,18 @@ fi
 # The job lookup is a GET like the polls are, but it must not consume a poll
 # slot: doing so would shift every poll-N fixture by one as soon as a case gave
 # its workflow an id, and the shift would look like a polling bug.
+# The job DETAIL (project/<slug>/job/<n>) answers the runner-unavailable
+# message's resource class. Like the job list, it must not consume a poll slot.
+for arg in "$@"; do
+  if [[ "$arg" == */project/*/job/[0-9]* ]]; then
+    printf '%s\n' "$*" >>"$CURL_ARGS"
+    if [[ -f "${CURL_JOB_DETAIL_RESPONSE:-/nonexistent}" ]]; then
+      cat "${CURL_JOB_DETAIL_RESPONSE}"
+    fi
+    exit 0
+  fi
+done
+
 for arg in "$@"; do
   if [[ "$arg" == */job ]]; then
     printf '%s\n' "$*" >>"$CURL_ARGS"
@@ -197,6 +209,7 @@ new_case() {
   export CURL_POLL_DIR="$case_dir/polls"
   export CURL_JOB_RESPONSE="$case_dir/job.json"
   export CURL_JOB_STATUS="$case_dir/job.status"
+  export CURL_JOB_DETAIL_RESPONSE="$case_dir/job-detail.json"
   # Every case gets one, so a case that forgets to look at it still proves the
   # writes are harmless where GITHUB_OUTPUT exists.
   export GITHUB_OUTPUT="$case_dir/github_output"
@@ -364,6 +377,73 @@ printf '%s\n' '{"items":[{"name":"excel-round-trip","status":"running"}]}' >"$CU
 run_action_values 0 0 120 2
 [[ $(<"$case_dir/status") == 4 ]] || fail "timeout case exited $(<"$case_dir/status")"
 assert_contains "$(<"$case_dir/output")" "round-trip timed out"
+
+# A job no runner ever started (no started_at) is not a slow test: it exits 6
+# and names the resource class, so a hung self-hosted runner is never read as
+# a red suite (2026-11-29/30, pdm/qa-test-accounts hung ~31h).
+new_case
+printf '%s\n' '{"id":"pipeline-queued"}' >"$CURL_POST_RESPONSE"
+printf '%s\n' '{"items":[{"id":"wf-queued","name":"excel-round-trip","status":"running"}]}' >"$CURL_POLL_DIR/poll-last.json"
+printf '%s\n' '{"items":[{"name":"excel-round-trip","job_number":385,"status":"queued","started_at":null}]}' >"$CURL_JOB_RESPONSE"
+printf '%s\n' '{"executor":{"resource_class":"pdm/qa-test-accounts","type":"runner"}}' >"$CURL_JOB_DETAIL_RESPONSE"
+run_action_values 0 0 120 2
+[[ $(<"$case_dir/status") == 6 ]] || fail "never-started case exited $(<"$case_dir/status")"
+assert_contains "$(<"$case_dir/output")" "CircleCI runner unavailable"
+assert_contains "$(<"$case_dir/output")" "job 385 was still queued"
+assert_contains "$(<"$case_dir/output")" "resource class pdm/qa-test-accounts"
+[[ $(output_value failure-code) == 6 ]] || fail "never-started case did not re-raise 6"
+[[ $(output_value job-number) == 385 ]] || fail "never-started case lost its job number"
+
+# A job that STARTED and is still running at the deadline keeps the ordinary
+# timeout verdict: only a job no runner touched is a runner problem.
+new_case
+printf '%s\n' '{"id":"pipeline-started"}' >"$CURL_POST_RESPONSE"
+printf '%s\n' '{"items":[{"id":"wf-started","name":"excel-round-trip","status":"running"}]}' >"$CURL_POLL_DIR/poll-last.json"
+printf '%s\n' '{"items":[{"name":"excel-round-trip","job_number":386,"status":"running","started_at":"2026-11-30T19:29:13Z"}]}' >"$CURL_JOB_RESPONSE"
+run_action_values 0 0 120 2
+[[ $(<"$case_dir/status") == 4 ]] || fail "started-but-slow case exited $(<"$case_dir/status")"
+assert_contains "$(<"$case_dir/output")" "round-trip timed out"
+
+# A job lookup that FAILS at the deadline must not invent a runner verdict.
+new_case
+printf '%s\n' '{"id":"pipeline-lookup-fail"}' >"$CURL_POST_RESPONSE"
+printf '%s\n' '{"items":[{"id":"wf-lookup","name":"excel-round-trip","status":"running"}]}' >"$CURL_POLL_DIR/poll-last.json"
+printf '%s\n' '22' >"$CURL_JOB_STATUS"
+run_action_values 0 0 120 2
+[[ $(<"$case_dir/status") == 4 ]] || fail "failed-lookup case exited $(<"$case_dir/status")"
+assert_contains "$(<"$case_dir/output")" "round-trip timed out"
+assert_contains "$(<"$case_dir/output")" "could not be read to tell whether a runner ever started it"
+
+# A job list that ARRIVES but is not JSON is just as unknown as one that never
+# arrived: the same exit 4 and the same "could not be read" message.
+new_case
+printf '%s\n' '{"id":"pipeline-bad-json"}' >"$CURL_POST_RESPONSE"
+printf '%s\n' '{"items":[{"id":"wf-bad-json","name":"excel-round-trip","status":"running"}]}' >"$CURL_POLL_DIR/poll-last.json"
+printf '%s\n' 'not json' >"$CURL_JOB_RESPONSE"
+run_action_values 0 0 120 2
+[[ $(<"$case_dir/status") == 4 ]] || fail "unreadable-job-list case exited $(<"$case_dir/status")"
+assert_contains "$(<"$case_dir/output")" "could not be read to tell whether a runner ever started it"
+
+# Both deadline probes stay inside the reusable workflow's 60s teardown margin
+# together with the EXIT trap's 30s lookup.
+grep -Fq 'deadline_probe_max_time=10' "$action_script" \
+  || fail "the deadline probes must share a 20s budget so the 60s teardown margin holds"
+# shellcheck disable=SC2016  # the literal variable reference is what is matched
+[[ $(grep -c -- '--max-time "$deadline_probe_max_time"' "$action_script") == 2 ]] \
+  || fail "both deadline probes must use the shared deadline_probe_max_time"
+
+# A never-started job whose DETAIL lookup yields no resource class still exits
+# 6; the message only loses its "(resource class ...)" suffix.
+new_case
+printf '%s\n' '{"id":"pipeline-no-class"}' >"$CURL_POST_RESPONSE"
+printf '%s\n' '{"items":[{"id":"wf-no-class","name":"excel-round-trip","status":"running"}]}' >"$CURL_POLL_DIR/poll-last.json"
+printf '%s\n' '{"items":[{"name":"excel-round-trip","job_number":387,"status":"queued","started_at":null}]}' >"$CURL_JOB_RESPONSE"
+run_action_values 0 0 120 2
+[[ $(<"$case_dir/status") == 6 ]] || fail "no-resource-class case exited $(<"$case_dir/status")"
+assert_contains "$(<"$case_dir/output")" "job 387 was still queued after 0s and no runner ever started it. This is not a test result"
+if [[ "$(<"$case_dir/output")" == *"(resource class"* ]]; then
+  fail "no-resource-class case invented a resource class"
+fi
 
 # The reusable workflow's documented cap is enforced before triggering
 # CircleCI, so the GitHub job timeout cannot silently truncate the input.

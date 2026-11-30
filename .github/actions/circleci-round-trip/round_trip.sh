@@ -85,6 +85,46 @@ lookup_job_number() {
   printf '%s' "$number"
 }
 
+# Both deadline probes below run AFTER the deadline, and the EXIT trap's job
+# lookup (30s) runs after them. The reusable workflow leaves 60s past the
+# largest timeout for setup and teardown, so the two probes share 20s: 10s
+# each, plus the trap's 30s, stays inside it.
+deadline_probe_max_time=10
+
+# The round-trip job's number when CircleCI holds it but no runner has ever
+# started it (no started_at), as on 2026-11-29/30 when the pdm/qa-test-accounts
+# runner's disk was full and every round-trip "timed out" in the queue.
+#
+# Three answers, and the caller acts on each:
+#   - prints a job number, returns 0: that job never started;
+#   - prints nothing, returns 0: the job started, or none can be identified;
+#   - returns 1: the job list could not be read, so nothing is known.
+never_started_job_number() {
+  local workflow_id=$1 body
+  [[ -n "$workflow_id" ]] || return 0
+  if ! body=$(curl --fail --silent --show-error --max-time "$deadline_probe_max_time" \
+    -H "Circle-Token: ${CIRCLECI_API_TOKEN}" \
+    "$api_base/workflow/$workflow_id/job" 2>&1); then
+    return 1
+  fi
+  printf '%s' "$body" | jq -r --arg name "$workflow_name" '
+    [(.items // [])[] | select(.name == $name)] | last // {}
+    | if (.job_number != null) and (.started_at == null) then (.job_number | tostring) else "" end
+  ' 2>/dev/null
+}
+
+# The resource class a job is waiting on, for the runner-unavailable message.
+# Best effort: an empty answer only shortens the message.
+job_resource_class() {
+  local job_number=$1 body
+  if ! body=$(curl --fail --silent --show-error --max-time "$deadline_probe_max_time" \
+    -H "Circle-Token: ${CIRCLECI_API_TOKEN}" \
+    "$api_base/project/$CIRCLECI_PROJECT/job/$job_number" 2>/dev/null); then
+    return 0
+  fi
+  printf '%s' "$body" | jq -r '.executor.resource_class // empty' 2>/dev/null || return 0
+}
+
 # Said HERE rather than in the reusable workflow's YAML, so that the existing
 # test harness can assert on each branch — nothing in this repo runs a workflow
 # `run:` block. A caller reading `job-number: ''` in its own log should not have
@@ -300,6 +340,19 @@ while :; do
   now=$(date +%s)
   elapsed=$((now - started))
   if (( now >= deadline )); then
+    # A job no runner ever started is not a slow test. Say so with its own
+    # code, so nobody reads a dead self-hosted runner as a red suite.
+    if ! queued_job=$(never_started_job_number "$selected_workflow_id"); then
+      # Not knowing is said, not guessed: the verdict stays a timeout, and the
+      # reader is told why it could not be narrowed to a runner problem.
+      echo "::error title=CircleCI round-trip timed out::${workflow_name} did not finish within ${timeout_s}s, and its job list could not be read to tell whether a runner ever started it." >&2
+      exit 4
+    fi
+    if [[ -n "$queued_job" ]]; then
+      resource_class=$(job_resource_class "$queued_job")
+      echo "::error title=CircleCI runner unavailable::${workflow_name} job ${queued_job} was still queued after ${timeout_s}s and no runner ever started it${resource_class:+ (resource class ${resource_class})}. This is not a test result: check that resource class's runners, then re-run." >&2
+      exit 6
+    fi
     echo "::error title=CircleCI round-trip timed out::${workflow_name} did not finish within ${timeout_s}s." >&2
     exit 4
   fi

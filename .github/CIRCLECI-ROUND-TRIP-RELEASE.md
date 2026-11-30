@@ -32,6 +32,24 @@ The reusable workflow caps `timeout_seconds` at 1140 seconds. Its GitHub job
 has a 20-minute timeout, leaving 60 seconds for runner setup and teardown.
 Inputs are validated as decimal integers before any shell arithmetic.
 
+## A job no runner started (exit 6)
+
+At the deadline the action asks CircleCI whether the round-trip job ever
+started. A job with no `started_at` exits **6**, `CircleCI runner unavailable`,
+naming the job number and the resource class it waited on. A job that started
+and is still running keeps exit **4**, `round-trip timed out`, and so does a
+deadline where the job list cannot be read: the action never guesses a runner
+verdict.
+
+The two deadline probes share a 20-second budget (10 s each). With the EXIT
+trap's 30-second job lookup they stay inside the 60 seconds the workflow keeps
+past the largest timeout.
+
+The distinction exists because a hung self-hosted runner looked exactly like a
+slow suite: on 2026-11-29/30 the `pdm/qa-test-accounts` runner agent stopped
+claiming jobs for ~31 hours, and every pdmgolambda qa deploy reported its
+import regression as "timed out" while the suite itself had never run.
+
 ## Job-number outputs
 
 The action reports `job-number`, `workflow-id`, `pipeline-id`, `exit-code` and
