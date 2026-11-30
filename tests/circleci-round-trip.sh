@@ -414,6 +414,24 @@ run_action_values 0 0 120 2
 assert_contains "$(<"$case_dir/output")" "round-trip timed out"
 assert_contains "$(<"$case_dir/output")" "could not be read to tell whether a runner ever started it"
 
+# A job list that ARRIVES but is not JSON is just as unknown as one that never
+# arrived: the same exit 4 and the same "could not be read" message.
+new_case
+printf '%s\n' '{"id":"pipeline-bad-json"}' >"$CURL_POST_RESPONSE"
+printf '%s\n' '{"items":[{"id":"wf-bad-json","name":"excel-round-trip","status":"running"}]}' >"$CURL_POLL_DIR/poll-last.json"
+printf '%s\n' 'not json' >"$CURL_JOB_RESPONSE"
+run_action_values 0 0 120 2
+[[ $(<"$case_dir/status") == 4 ]] || fail "unreadable-job-list case exited $(<"$case_dir/status")"
+assert_contains "$(<"$case_dir/output")" "could not be read to tell whether a runner ever started it"
+
+# Both deadline probes stay inside the reusable workflow's 60s teardown margin
+# together with the EXIT trap's 30s lookup.
+grep -Fq 'deadline_probe_max_time=10' "$action_script" \
+  || fail "the deadline probes must share a 20s budget so the 60s teardown margin holds"
+# shellcheck disable=SC2016  # the literal variable reference is what is matched
+[[ $(grep -c -- '--max-time "$deadline_probe_max_time"' "$action_script") == 2 ]] \
+  || fail "both deadline probes must use the shared deadline_probe_max_time"
+
 # A never-started job whose DETAIL lookup yields no resource class still exits
 # 6; the message only loses its "(resource class ...)" suffix.
 new_case

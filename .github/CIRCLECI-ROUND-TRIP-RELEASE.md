@@ -41,6 +41,10 @@ and is still running keeps exit **4**, `round-trip timed out`, and so does a
 deadline where the job list cannot be read: the action never guesses a runner
 verdict.
 
+The two deadline probes share a 20-second budget (10 s each). With the EXIT
+trap's 30-second job lookup they stay inside the 60 seconds the workflow keeps
+past the largest timeout.
+
 The distinction exists because a hung self-hosted runner looked exactly like a
 slow suite: on 2026-11-29/30 the `pdm/qa-test-accounts` runner agent stopped
 claiming jobs for ~31 hours, and every pdmgolambda qa deploy reported its

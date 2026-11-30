@@ -85,6 +85,12 @@ lookup_job_number() {
   printf '%s' "$number"
 }
 
+# Both deadline probes below run AFTER the deadline, and the EXIT trap's job
+# lookup (30s) runs after them. The reusable workflow leaves 60s past the
+# largest timeout for setup and teardown, so the two probes share 20s: 10s
+# each, plus the trap's 30s, stays inside it.
+deadline_probe_max_time=10
+
 # The round-trip job's number when CircleCI holds it but no runner has ever
 # started it (no started_at), as on 2026-11-29/30 when the pdm/qa-test-accounts
 # runner's disk was full and every round-trip "timed out" in the queue.
@@ -96,7 +102,7 @@ lookup_job_number() {
 never_started_job_number() {
   local workflow_id=$1 body
   [[ -n "$workflow_id" ]] || return 0
-  if ! body=$(curl --fail --silent --show-error --max-time 30 \
+  if ! body=$(curl --fail --silent --show-error --max-time "$deadline_probe_max_time" \
     -H "Circle-Token: ${CIRCLECI_API_TOKEN}" \
     "$api_base/workflow/$workflow_id/job" 2>&1); then
     return 1
@@ -111,7 +117,7 @@ never_started_job_number() {
 # Best effort: an empty answer only shortens the message.
 job_resource_class() {
   local job_number=$1 body
-  if ! body=$(curl --fail --silent --show-error --max-time 30 \
+  if ! body=$(curl --fail --silent --show-error --max-time "$deadline_probe_max_time" \
     -H "Circle-Token: ${CIRCLECI_API_TOKEN}" \
     "$api_base/project/$CIRCLECI_PROJECT/job/$job_number" 2>/dev/null); then
     return 0
