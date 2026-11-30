@@ -76,6 +76,12 @@ for pinned_output in job-number workflow-id pipeline-id exit-code failure-code; 
     || fail "the pinned action release never writes ${pinned_output}: $action_ref"
 done
 
+# The same binding for the runner-unavailable release (#21): reverting the pin
+# to #11 leaves every case below green against the working tree while callers
+# go back to reading a dead runner as "timed out".
+grep -Fq 'CircleCI runner unavailable' <<<"$pinned_round_trip" \
+  || fail "the pinned action release does not report a never-started job as runner unavailable: $action_ref"
+
 grep -Fq "post-merge commit on" "$root_dir/.github/CIRCLECI-ROUND-TRIP-RELEASE.md" \
   || fail "release contract does not require callers to use the post-merge main commit"
 

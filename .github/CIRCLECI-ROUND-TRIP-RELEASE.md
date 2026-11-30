@@ -26,7 +26,8 @@ A protected release tag may replace these SHA pins later.
 |---|---|---|
 | Initial | `453f0c3d6871c88428aae5b6d49c92efaf2902ad` | the follow-up that pinned it |
 | `format` selection (#8, #9) | `b2bb89190a2f2ab2bbb9460335b04a2bbfe28376` | the commit #9 merges as |
-| job-number outputs (#11) | `2c4adb338dd1dbe7e70c8a5fbcd3d03666c57250` | the commit this follow-up merges as |
+| job-number outputs (#11) | `2c4adb338dd1dbe7e70c8a5fbcd3d03666c57250` | the commit #12 merges as |
+| runner unavailable, exit 6 (#21) | `2806f5755436005a0efa429fca7649fcdc181ff8` | the commit this follow-up merges as |
 
 The reusable workflow caps `timeout_seconds` at 1140 seconds. Its GitHub job
 has a 20-minute timeout, leaving 60 seconds for runner setup and teardown.
