@@ -87,22 +87,24 @@ lookup_job_number() {
 
 # The round-trip job's number when CircleCI holds it but no runner has ever
 # started it (no started_at), as on 2026-11-29/30 when the pdm/qa-test-accounts
-# runner agent hung for ~31h and every round-trip "timed out" in the queue.
-# Prints nothing when the job started, cannot be identified, or the lookup
-# failed: those keep the ordinary timeout verdict rather than a guessed one.
+# runner's disk was full and every round-trip "timed out" in the queue.
+#
+# Three answers, and the caller acts on each:
+#   - prints a job number, returns 0: that job never started;
+#   - prints nothing, returns 0: the job started, or none can be identified;
+#   - returns 1: the job list could not be read, so nothing is known.
 never_started_job_number() {
   local workflow_id=$1 body
   [[ -n "$workflow_id" ]] || return 0
   if ! body=$(curl --fail --silent --show-error --max-time 30 \
     -H "Circle-Token: ${CIRCLECI_API_TOKEN}" \
     "$api_base/workflow/$workflow_id/job" 2>&1); then
-    echo "::warning title=CircleCI job lookup failed::Could not list the jobs of workflow ${workflow_id}: ${body}" >&2
-    return 0
+    return 1
   fi
   printf '%s' "$body" | jq -r --arg name "$workflow_name" '
     [(.items // [])[] | select(.name == $name)] | last // {}
     | if (.job_number != null) and (.started_at == null) then (.job_number | tostring) else "" end
-  ' 2>/dev/null || echo "::warning title=CircleCI job lookup unreadable::Could not read the job list of workflow ${workflow_id}." >&2
+  ' 2>/dev/null
 }
 
 # The resource class a job is waiting on, for the runner-unavailable message.
@@ -334,7 +336,12 @@ while :; do
   if (( now >= deadline )); then
     # A job no runner ever started is not a slow test. Say so with its own
     # code, so nobody reads a dead self-hosted runner as a red suite.
-    queued_job=$(never_started_job_number "$selected_workflow_id")
+    if ! queued_job=$(never_started_job_number "$selected_workflow_id"); then
+      # Not knowing is said, not guessed: the verdict stays a timeout, and the
+      # reader is told why it could not be narrowed to a runner problem.
+      echo "::error title=CircleCI round-trip timed out::${workflow_name} did not finish within ${timeout_s}s, and its job list could not be read to tell whether a runner ever started it." >&2
+      exit 4
+    fi
     if [[ -n "$queued_job" ]]; then
       resource_class=$(job_resource_class "$queued_job")
       echo "::error title=CircleCI runner unavailable::${workflow_name} job ${queued_job} was still queued after ${timeout_s}s and no runner ever started it${resource_class:+ (resource class ${resource_class})}. This is not a test result: check that resource class's runners, then re-run." >&2

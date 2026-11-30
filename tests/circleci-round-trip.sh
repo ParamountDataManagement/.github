@@ -412,6 +412,20 @@ printf '%s\n' '22' >"$CURL_JOB_STATUS"
 run_action_values 0 0 120 2
 [[ $(<"$case_dir/status") == 4 ]] || fail "failed-lookup case exited $(<"$case_dir/status")"
 assert_contains "$(<"$case_dir/output")" "round-trip timed out"
+assert_contains "$(<"$case_dir/output")" "could not be read to tell whether a runner ever started it"
+
+# A never-started job whose DETAIL lookup yields no resource class still exits
+# 6; the message only loses its "(resource class ...)" suffix.
+new_case
+printf '%s\n' '{"id":"pipeline-no-class"}' >"$CURL_POST_RESPONSE"
+printf '%s\n' '{"items":[{"id":"wf-no-class","name":"excel-round-trip","status":"running"}]}' >"$CURL_POLL_DIR/poll-last.json"
+printf '%s\n' '{"items":[{"name":"excel-round-trip","job_number":387,"status":"queued","started_at":null}]}' >"$CURL_JOB_RESPONSE"
+run_action_values 0 0 120 2
+[[ $(<"$case_dir/status") == 6 ]] || fail "no-resource-class case exited $(<"$case_dir/status")"
+assert_contains "$(<"$case_dir/output")" "job 387 was still queued after 0s and no runner ever started it. This is not a test result"
+if [[ "$(<"$case_dir/output")" == *"(resource class"* ]]; then
+  fail "no-resource-class case invented a resource class"
+fi
 
 # The reusable workflow's documented cap is enforced before triggering
 # CircleCI, so the GitHub job timeout cannot silently truncate the input.
